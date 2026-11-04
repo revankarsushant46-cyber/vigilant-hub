@@ -1,0 +1,3 @@
+{
+  "test_qwen_unlabeled__tot:625__lbl:600__unlbl:25__tp:100__tn:500__fp:0__fn:0": "[Qwen2.5-Coder Triage] Evaluated 625 total artifacts in Overall Global Corpus · Phase 3 (600 verified labeled models achieving 100.00% accuracy: 100 TP, 500 TN, 0 FP, 0 FN). Currently, 25 unlabeled model sets (10_preprocessor.pkl, 11_training_args.bin) are isolated in the Ground-Truth Triage Deck so unverified uploads never skew detection metrics. The Symbolic Pickle VM, GGUF KV bounds parser, and ONNX domain verifier achieved 100.00% recall and 0.00% false-positive rate with zero missed payloads."
+}

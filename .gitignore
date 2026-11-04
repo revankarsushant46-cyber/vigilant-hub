@@ -1,0 +1,9 @@
+# Local Netlify folder
+.netlify
+node_modules/
+dist/
+.netlify/
+.vite/
+*.bak
+*.backup-*
+*.tmp-*
