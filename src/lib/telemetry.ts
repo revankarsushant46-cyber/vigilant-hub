@@ -1,6 +1,6 @@
-export type Verdict = 'MALICIOUS' | 'BENIGN' | 'ERROR' | 'TIMEOUT' | 'UNKNOWN'
+export type Verdict = 'MALICIOUS' | 'BENIGN' | 'SUSPICIOUS' | 'ERROR' | 'TIMEOUT' | 'UNKNOWN'
 export type ExpectedLabel = 'MALICIOUS' | 'BENIGN' | 'UNLABELED'
-export type Outcome = 'TP' | 'TN' | 'FP' | 'FN' | 'ERR' | 'TIMEOUT' | 'UNKNOWN'
+export type Outcome = 'TP' | 'TN' | 'FP' | 'FN' | 'REVIEW' | 'ERR' | 'TIMEOUT' | 'UNKNOWN'
 
 export interface Telemetry {
    sample_id: string
@@ -27,6 +27,9 @@ export interface Telemetry {
     provenance?: string
     extraction_notes?: string[]
     archive_format?: string
+    contains_executable_code?: boolean
+    lambda_details?: unknown[]
+    remediation?: string
   }
 }
 
@@ -59,15 +62,16 @@ export function classify(r: Telemetry): Outcome {
   if (r.verdict === 'ERROR' || r.error) return 'ERR'
   if (r.verdict === 'TIMEOUT') return 'TIMEOUT'
   if (r.verdict === 'UNKNOWN' || !r.verdict) return 'UNKNOWN'
-  if (exp === 'MALICIOUS' && r.verdict === 'MALICIOUS') return 'TP'
+  if (exp === 'MALICIOUS' && (r.verdict === 'MALICIOUS' || r.verdict === 'SUSPICIOUS')) return 'TP'
   if (exp === 'BENIGN' && r.verdict === 'BENIGN') return 'TN'
+  if (exp === 'BENIGN' && r.verdict === 'SUSPICIOUS') return 'REVIEW'
   if (exp === 'BENIGN' && r.verdict === 'MALICIOUS') return 'FP'
   if (exp === 'MALICIOUS' && r.verdict === 'BENIGN') return 'FN'
   return 'UNKNOWN'
 }
 
 export function matrix(records: Telemetry[]): Record<Outcome, number> {
-  const m: Record<Outcome, number> = { TP: 0, TN: 0, FP: 0, FN: 0, ERR: 0, TIMEOUT: 0, UNKNOWN: 0 }
+  const m: Record<Outcome, number> = { TP: 0, TN: 0, FP: 0, FN: 0, REVIEW: 0, ERR: 0, TIMEOUT: 0, UNKNOWN: 0 }
   for (const r of records || []) {
     m[classify(r)]++
   }

@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, D
 import { type Run, type Telemetry } from './telemetry'
 
 export interface ScannerCell {
-  verdict: 'MALICIOUS' | 'BENIGN' | 'ERROR' | 'TIMEOUT' | 'UNSUPPORTED'
+  verdict: 'MALICIOUS' | 'BENIGN' | 'SUSPICIOUS' | 'ERROR' | 'TIMEOUT' | 'UNSUPPORTED'
   latency_ms: number
   confidence?: string
   reason: string
@@ -25,6 +25,7 @@ export interface ScannerSummary {
   tp: number
   tn: number
   fp: number
+  suspicious: number
   fn: number
   err: number
   timeout: number
@@ -71,7 +72,8 @@ function normalizeVerdict(raw: any): ScannerCell['verdict'] {
   if (!v || v === 'UNSUPPORTED' || v === 'NOT_EVALUATED' || v === 'SKIPPED' || v === 'N/A') return 'UNSUPPORTED'
   if (v.includes('TIMEOUT')) return 'TIMEOUT'
   if (v.includes('ERR') || v.includes('FAIL') || v.includes('CRASH')) return 'ERROR'
-  if (v.includes('MAL') || v.includes('DANGER') || v.includes('SUSP') || v.includes('INFECT') || v === '1' || v === 'TRUE' || v === 'UNSAFE') return 'MALICIOUS'
+  if (v.includes('SUSP') || v.includes('REVIEW')) return 'SUSPICIOUS'
+  if (v.includes('MAL') || v.includes('DANGER') || v.includes('INFECT') || v === '1' || v === 'TRUE' || v === 'UNSAFE') return 'MALICIOUS'
   return 'BENIGN'
 }
 
@@ -394,7 +396,7 @@ export function buildIndependentBenchmarkCorpus(
 }
 
 export function computeScannerSummary(name: string, rows: ComparativeRow[]): ScannerSummary {
-  let evaluated = 0, tp = 0, tn = 0, fp = 0, fn = 0, err = 0, timeout = 0, unknown = 0, unsupported = 0
+  let evaluated = 0, tp = 0, tn = 0, fp = 0, suspicious = 0, fn = 0, err = 0, timeout = 0, unknown = 0, unsupported = 0
   const latencies: number[] = []
 
   rows.forEach(r => {
@@ -412,13 +414,13 @@ export function computeScannerSummary(name: string, rows: ComparativeRow[]): Sca
       err++
     } else if (r.expected === 'UNLABELED') {
       unknown++
-    } else if (r.expected === 'MALICIOUS' && cell.verdict === 'MALICIOUS') {
+    } else if (r.expected === 'MALICIOUS' && (cell.verdict === 'MALICIOUS' || cell.verdict === 'SUSPICIOUS')) {
       tp++
     } else if (r.expected === 'BENIGN' && cell.verdict === 'BENIGN') {
       tn++
     } else if (r.expected === 'BENIGN' && cell.verdict === 'MALICIOUS') {
       fp++
-    } else if (r.expected === 'MALICIOUS' && cell.verdict === 'BENIGN') {
+    } else if (r.expected === 'BENIGN' && cell.verdict === 'SUSPICIOUS') { suspicious++ } else if (r.expected === 'MALICIOUS' && cell.verdict === 'BENIGN') {
       fn++
     } else {
       unknown++
@@ -445,7 +447,7 @@ export function computeScannerSummary(name: string, rows: ComparativeRow[]): Sca
     totalModels: rows.length,
     tp,
     tn,
-    fp,
+    fp, suspicious,
     fn,
     err,
     timeout,
@@ -478,7 +480,7 @@ export function exportBenchmarkPdfReport({
   selectedScanner: string
   activeSummary: ScannerSummary
   allSummaries: ScannerSummary[]
-  formatStats: { format: string; count: number; avgMs: number; p95Ms: number; tp: number; tn: number; fp: number; fn: number }[]
+  formatStats: { format: string; count: number; avgMs: number; p95Ms: number; tp: number; tn: number; fp: number; fn: number; suspicious: number }[]
   rows: ComparativeRow[]
 }) {
   const popup = window.open('', '_blank', 'width=1120,height=900')
@@ -489,6 +491,7 @@ export function exportBenchmarkPdfReport({
     { code: 'TP', label: 'True Positives', count: activeSummary.tp, shade: GREEN_SHADES.deepest },
     { code: 'TN', label: 'True Negatives', count: activeSummary.tn, shade: GREEN_SHADES.primary },
     { code: 'FP', label: 'False Positives', count: activeSummary.fp, shade: GREEN_SHADES.mid },
+    { code: 'REVIEW', label: 'Needs review', count: activeSummary.suspicious, shade: GREEN_SHADES.pale },
     { code: 'FN', label: 'False Negatives', count: activeSummary.fn, shade: GREEN_SHADES.bright },
     { code: 'ERR', label: 'Execution Errors', count: activeSummary.err, shade: GREEN_SHADES.soft },
     { code: 'TIMEOUT', label: 'Timeouts', count: activeSummary.timeout, shade: GREEN_SHADES.pale },
@@ -704,7 +707,7 @@ export function exportBenchmarkPdfReport({
             <td>${r.matched_runs.slice(0, 2).join(', ')}</td>
             <td><span class="pill">${r.format}</span></td>
             <td>${r.expected}</td>
-            <td><span class="pill ${c?.verdict === r.expected ? 'dark' : 'soft'}">${c?.verdict || 'UNSUPPORTED'}</span></td>
+            <td><span class="pill ${c?.verdict === r.expected ? 'dark' : 'soft'}" title="${String(c?.reason || '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[ch])}">${c?.verdict === 'SUSPICIOUS' ? 'NEEDS REVIEW' : (c?.verdict || 'UNSUPPORTED')}</span></td>
             <td>${c?.latency_ms ? c.latency_ms.toFixed(2) + ' ms' : '—'}</td>
             <td>${c?.reason || '—'}</td>
           </tr>`
@@ -777,19 +780,19 @@ export function BenchmarkAnalyticsSuite({
   )
 
   const formatStats = useMemo(() => {
-    const map = new Map<string, { count: number; latSum: number; lats: number[]; tp: number; tn: number; fp: number; fn: number }>()
+    const map = new Map<string, { count: number; latSum: number; lats: number[]; tp: number; tn: number; fp: number; fn: number; suspicious: number }>()
     comparativeRows.forEach(r => {
       const cell = r.scanners[activeSummary.name]
       if (!cell || cell.verdict === 'UNSUPPORTED') return
-      const cur = map.get(r.format) || { count: 0, latSum: 0, lats: [], tp: 0, tn: 0, fp: 0, fn: 0 }
+      const cur = map.get(r.format) || { count: 0, latSum: 0, lats: [], tp: 0, tn: 0, fp: 0, fn: 0, suspicious: 0 }
       cur.count++
       if (cell.latency_ms > 0) {
         cur.latSum += cell.latency_ms
         cur.lats.push(cell.latency_ms)
       }
-      if (r.expected === 'MALICIOUS' && cell.verdict === 'MALICIOUS') cur.tp++
+      if (r.expected === 'MALICIOUS' && (cell.verdict === 'MALICIOUS' || cell.verdict === 'SUSPICIOUS')) cur.tp++
       else if (r.expected === 'BENIGN' && cell.verdict === 'BENIGN') cur.tn++
-      else if (r.expected === 'BENIGN' && cell.verdict === 'MALICIOUS') cur.fp++
+      else if (r.expected === 'BENIGN' && cell.verdict === 'MALICIOUS') cur.fp++; else if (r.expected === 'BENIGN' && cell.verdict === 'SUSPICIOUS') cur.suspicious++;
       else if (r.expected === 'MALICIOUS' && cell.verdict === 'BENIGN') cur.fn++
       map.set(r.format, cur)
     })
@@ -798,7 +801,7 @@ export function BenchmarkAnalyticsSuite({
         d.lats.sort((a, b) => a - b)
         const avgMs = d.lats.length ? d.latSum / d.lats.length : 0
         const p95Ms = d.lats.length ? d.lats[Math.min(d.lats.length - 1, Math.floor(d.lats.length * 0.95))] : 0
-        return { format, count: d.count, avgMs, p95Ms, tp: d.tp, tn: d.tn, fp: d.fp, fn: d.fn }
+        return { format, count: d.count, avgMs, p95Ms, tp: d.tp, tn: d.tn, fp: d.fp, fn: d.fn, suspicious: d.suspicious }
       })
       .sort((a, b) => b.count - a.count)
   }, [comparativeRows, activeSummary.name])
@@ -822,8 +825,9 @@ export function BenchmarkAnalyticsSuite({
     if (c.verdict === 'TIMEOUT') return 'TIMEOUT'
     if (c.verdict === 'ERROR') return 'ERR'
     if (r.expected === 'UNLABELED') return 'UNKNOWN'
-    if (r.expected === 'MALICIOUS' && c.verdict === 'MALICIOUS') return 'TP'
+    if (r.expected === 'MALICIOUS' && (c.verdict === 'MALICIOUS' || c.verdict === 'SUSPICIOUS')) return 'TP'
     if (r.expected === 'BENIGN' && c.verdict === 'BENIGN') return 'TN'
+    if (r.expected === 'BENIGN' && c.verdict === 'SUSPICIOUS') return 'REVIEW'
     if (r.expected === 'BENIGN' && c.verdict === 'MALICIOUS') return 'FP'
     if (r.expected === 'MALICIOUS' && c.verdict === 'BENIGN') return 'FN'
     return 'UNKNOWN'
@@ -841,7 +845,7 @@ export function BenchmarkAnalyticsSuite({
       return `${r.model_name} ${r.sample_id} ${r.format} ${r.matched_runs.join(' ')} ${cell?.reason || ''}`.toLowerCase().includes(q)
     })
 
-    const priorityWeight: Record<string, number> = { FN: 1, FP: 2, ERR: 3, TIMEOUT: 4, TP: 5, TN: 6, UNKNOWN: 7, UNSUPPORTED: 8 }
+    const priorityWeight: Record<string, number> = { FN: 1, FP: 2, REVIEW: 2.5, ERR: 3, TIMEOUT: 4, TP: 5, TN: 6, UNKNOWN: 7, UNSUPPORTED: 8 }
     return list.sort((a, b) => {
       const ca = a.scanners[activeSummary.name]
       const cb = b.scanners[activeSummary.name]
@@ -919,6 +923,7 @@ export function BenchmarkAnalyticsSuite({
     { key: 'TP', title: 'True positives', desc: 'Malicious models detected', count: activeSummary.tp, shade: GREEN_SHADES.deepest },
     { key: 'TN', title: 'True negatives', desc: 'Benign models cleared', count: activeSummary.tn, shade: GREEN_SHADES.primary },
     { key: 'FP', title: 'False positives', desc: 'Benign models flagged', count: activeSummary.fp, shade: GREEN_SHADES.mid },
+    { key: 'REVIEW', title: 'Needs review', desc: 'Contains executable code; not a hard block', count: activeSummary.suspicious, shade: GREEN_SHADES.pale },
     { key: 'FN', title: 'False negatives', desc: 'Malicious models missed', count: activeSummary.fn, shade: GREEN_SHADES.bright },
     { key: 'ERR', title: 'Execution errors', desc: 'Runner or deserializer faults', count: activeSummary.err, shade: GREEN_SHADES.soft },
     { key: 'TIMEOUT', title: 'Timeouts', desc: 'Sandbox limit exceeded', count: activeSummary.timeout, shade: GREEN_SHADES.pale },
@@ -1649,6 +1654,7 @@ export function BenchmarkAnalyticsSuite({
                   {[
                     { code: 'TP', name: 'True Positive', val: activeSummary.tp, desc: 'Expected Malicious · Flagged Malicious', bg: '#0b4234', fg: '#ffffff' },
                     { code: 'FP', name: 'False Positive', val: activeSummary.fp, desc: 'Expected Benign · Flagged Malicious', bg: '#d7efe6', fg: '#09382c' },
+                    { code: 'REVIEW', name: 'Needs Review', val: activeSummary.suspicious, desc: 'Expected Benign · Contains executable code', bg: '#e6f4ef', fg: '#09382c' },
                     { code: 'FN', name: 'False Negative', val: activeSummary.fn, desc: 'Expected Malicious · Cleared Benign', bg: '#b9e3d4', fg: '#09382c' },
                     { code: 'TN', name: 'True Negative', val: activeSummary.tn, desc: 'Expected Benign · Cleared Benign', bg: '#16765D', fg: '#ffffff' }
                   ].map(cell => (
