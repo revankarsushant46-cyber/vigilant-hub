@@ -761,3 +761,11 @@
     font-size: 12px;
   }
 }
+
+/* REVIEW outcome */
+.legend-square.REVIEW { background: #d97706; }
+.metric-card.metric-REVIEW .metric-track span { background: #d97706; }
+.pill.suspicious {
+  background: #fef3c7; color: #92400e; border: 1px solid #fcd34d;
+  border-radius: 999px; padding: 2px 10px; font: inherit; font-weight: 600;
+}

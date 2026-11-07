@@ -1,9 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Activity, ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Box, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Code2, Database, FileJson, FlaskConical, GitBranch, LayoutDashboard, Loader2, MoreHorizontal, Plus, Search, Shield, ShieldCheck, Filter, Terminal, Upload, X, XCircle, Zap } from 'lucide-react'
+import { Download, Activity, ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Box, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Code2, Database, FileJson, FlaskConical, GitBranch, LayoutDashboard, Loader2, MoreHorizontal, Plus, Search, Shield, ShieldCheck, SlidersHorizontal, Sparkles, Terminal, Upload, X, XCircle, Zap } from 'lucide-react'
 import { demoRuns } from '../lib/demo'
 import { BenchmarkAnalyticsSuite } from '../lib/benchmark_suite'
-import { classify, clusters, matrix, parseTelemetry, type Outcome, type PhaseSnapshot, type Run, type Telemetry } from '../lib/telemetry'
+import { classify, matrix, parseTelemetry, type Outcome, type PhaseSnapshot, type Run, type Telemetry } from '../lib/telemetry'
+import { EvidenceModal } from '../components/EvidenceModal';
+
 
 export const Route = createFileRoute('/')({ component: Hub })
 
@@ -19,6 +21,7 @@ const metricInfo = [
   ['TP', 'True positives', 'Malicious models detected'],
   ['TN', 'True negatives', 'Benign models cleared'],
   ['FP', 'False positives', 'Benign models flagged'],
+['REVIEW', 'Needs review', 'Contains executable code'],
   ['FN', 'False negatives', 'Malicious models missed'],
   ['ERR', 'Execution errors', 'Runner or deserializer faults'],
   ['TIMEOUT', 'Timeouts', 'Sandbox limit exceeded']
@@ -26,6 +29,62 @@ const metricInfo = [
 
 function Badge({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: string }) {
   return <span className={`badge ${tone}`}>{children}</span>
+}
+
+type ThemeDropdownOption = { value: string; label: string }
+
+function ThemeDropdown({
+  value,
+  tone = 'unlabeled',
+  minWidth = '145px',
+  options,
+  onChange
+}: {
+  value: string
+  tone?: string
+  minWidth?: string
+  options: ThemeDropdownOption[]
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const selected = options.find(option => option.value === value)
+  const toneClass =
+    tone === 'success' ? 'benign' :
+    tone === 'danger' ? 'malicious' : 'unlabeled'
+
+  return (
+    <div className="custom-dd" style={{ minWidth, position: 'relative' }}>
+      <button
+        type="button"
+        className={`custom-dd-trigger ${toneClass}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen(current => !current)}
+      >
+        <span>{selected?.label || value}</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="custom-dd-menu" role="listbox">
+          {options.map(option => (
+            <button
+              type="button"
+              key={option.value}
+              role="option"
+              aria-selected={option.value === value}
+              className={`custom-dd-item ${option.value === value ? 'selected' : ''}`}
+              onClick={() => {
+                setOpen(false)
+                if (option.value !== value) onChange(option.value)
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function getFormat(r: Telemetry): string {
@@ -43,6 +102,7 @@ function getFormat(r: Telemetry): string {
 
 function Hub() {
   const [view, setView] = useState('Overview')
+  const [selectedRecord, setSelectedRecord] = useState<any>(null)
   const [runs, setRuns] = useState<Run[]>(demoRuns)
   const [runId, setRunId] = useState(demoRuns[0]?.run_id || '')
   const [globalCorpusData, setGlobalCorpusData] = useState<any>(null)
@@ -87,8 +147,6 @@ function Hub() {
   const [detail, setDetail] = useState<Telemetry | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('Failures')
-  const [page, setPage] = useState(0)
-  const [, setDate] = useState('All time')
   const [gate, setGate] = useState<any>(null)
   const [gateBusy, setGateBusy] = useState(false)
   const [file, setFile] = useState<File | null>(null)
@@ -101,9 +159,13 @@ function Hub() {
   // Overview Scope ('particular' | 'global') & Clicked Flowchart Phase
   const [overviewScope, setOverviewScope] = useState<'particular' | 'global'>('global')
   const [activePhaseId, setActivePhaseId] = useState<number>(3)
-  const [, setQwenSummary] = useState<string>('')
-  const [, setQwenSource] = useState<string>('qwen2.5-coder:3b')
-  const [, setQwenLoading] = useState<boolean>(false)
+  const [page, setPage] = useState<number>(0)
+  const [expandedCluster, setExpandedCluster] = useState<string | null>(null)
+  const [date, setDate] = useState<string>('All time')
+
+  const [qwenSummary, setQwenSummary] = useState<string>('Waiting for phase telemetry…')
+  const [qwenSource, setQwenSource] = useState<string>('Connecting to Qwen…')
+  const [qwenLoading, setQwenLoading] = useState<boolean>(false)
 
   const input = useRef<HTMLInputElement>(null)
   const flowScrollRef = useRef<HTMLDivElement>(null)
@@ -228,16 +290,35 @@ function Hub() {
     [activePhases, activePhaseId]
   )
 
+  const allPhaseRecords = currentPhase?.records || []
+
+  const visibleRuns = useMemo(() => {
+    if (date === 'All time') return runs
+    const windowMs = date === 'Last 24 hours'
+      ? 24 * 60 * 60 * 1000
+      : 7 * 24 * 60 * 60 * 1000
+    const cutoff = Date.now() - windowMs
+    return runs.filter(r => {
+      const timestamp = new Date(r.timestamp).getTime()
+      return Number.isFinite(timestamp) && timestamp >= cutoff
+    })
+  }, [runs, date])
+
   const latestPhase = activePhases[activePhases.length - 1]
-  const latestCounts = useMemo(() => latestPhase ? matrix(latestPhase.records) : { TP: 0, TN: 0, FP: 0, FN: 0, ERR: 0, TIMEOUT: 0, UNKNOWN: 0 }, [latestPhase])
+  const latestCounts = useMemo(() => latestPhase ? matrix(latestPhase.records) : { TP: 0, TN: 0, FP: 0, FN: 0, REVIEW: 0, ERR: 0, TIMEOUT: 0, UNKNOWN: 0 }, [latestPhase])
   const latestTotal = (overviewScope === 'global' && globalCurrentRecordsList.length > 0 ? globalCurrentRecordsList.filter((r: any) => String(r?.expected || '').toUpperCase() !== 'UNLABELED' && classify(r) !== 'UNKNOWN').length : latestPhase?.records.length) || 0
   const latestAcc = latestTotal ? ((latestCounts.TP + latestCounts.TN) / latestTotal) * 100 : 0
 
   // In Overview, records/counts/charts reflect the CLICKED phase! In other tabs, they reflect the run's latest records.
-  const records = useMemo(() => {
-      if ((view === 'Overview' || view === 'Failure explorer') && currentPhase?.records) return currentPhase.records
-      return currentPhase?.records || run?.records || []
-    }, [view, currentPhase, run])
+  const records = useMemo<Telemetry[]>(() => {
+    if (overviewScope === 'global') {
+      const isLatestGlobal = !currentPhase || !activePhases.length || currentPhase.phase_id === activePhases[activePhases.length - 1]?.phase_id
+      if (isLatestGlobal && globalCurrentRecordsList.length > 0) return globalCurrentRecordsList
+      return currentPhase?.records || globalCurrentRecordsList || []
+    }
+    if ((view === 'Overview' || view === 'Failure explorer') && currentPhase?.records) return currentPhase.records
+    return currentPhase?.records || run?.records || []
+  }, [overviewScope, view, currentPhase, activePhases, globalCurrentRecordsList, run])
 
     const unlabeledRecords = useMemo(
       () => (records || []).filter((r: any) =>
@@ -281,6 +362,7 @@ function Hub() {
 
   // Multi-select checkboxes in Unlabeled Triage Deck for instant batch updates
   const [selectedUnlabeledIds, setSelectedUnlabeledIds] = useState<string[]>([])
+  const selectedUnlabeledSet = useMemo(() => new Set(selectedUnlabeledIds), [selectedUnlabeledIds])
 
   // Exact unique record count from globalCorpusData.current_records (keyed by 64-char SHA-256)
 async function runBulkPreview(textToPreview?: string) {
@@ -328,6 +410,7 @@ async function runBulkPreview(textToPreview?: string) {
         const gRes = await fetch('/api/v1/global-corpus')
         if (gRes.ok) setGlobalCorpusData(await gRes.json())
       }
+      await loadRuns()
       setStatus(`Bulk label update complete: ${data.summary?.applied || 0} applied, ${data.summary?.skipped || 0} skipped, ${data.summary?.failed || 0} failed.`)
     } catch (e: any) {
       setStatus(`Bulk apply failed: ${e?.message || 'error'}`)
@@ -437,17 +520,7 @@ async function runBulkPreview(textToPreview?: string) {
     [labeledRecords]
   )
   const failures = useMemo(() => records.filter(r => !['TP', 'TN'].includes(classify(r))), [records])
-  const grouped = useMemo(() => clusters(records), [records])
 
-  const opcodeEntries = useMemo(() => {
-    const totals = records.reduce<Record<string, number>>((acc, r) => {
-      Object.entries(r.features?.op_counts || {}).forEach(([k, v]) => {
-        acc[k] = (Object.hasOwn(acc, k) ? acc[k] : 0) + v
-      })
-      return acc
-    }, Object.create(null))
-    return Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 8)
-  }, [records])
 
   const labeledCount = Math.max(1, labeledRecords.length)
   const activeScopeAllRecords = useMemo<Telemetry[]>(() => {
@@ -460,13 +533,85 @@ async function runBulkPreview(textToPreview?: string) {
   }, [overviewScope, currentPhase, activePhases, globalCurrentRecordsList, run])
   const counts = useMemo(() => matrix(activeScopeAllRecords), [activeScopeAllRecords])
   const corpusTotalWithUnlabeled = activeScopeAllRecords.length
-  const _allPhaseRecords = activeScopeAllRecords
+
+  // Request a phase-specific diagnostic from the local Qwen endpoint.
+  useEffect(() => {
+    if (!currentPhase) {
+      setQwenSummary('No phase telemetry is available for analysis.')
+      setQwenSource('No phase selected')
+      setQwenLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    const phaseRecords = activeScopeAllRecords || []
+    const phaseMetrics = matrix(phaseRecords)
+    const labeled = phaseRecords.filter((r: any) =>
+      ['BENIGN', 'MALICIOUS'].includes(String(r?.expected || '').toUpperCase())
+    )
+    const unlabeled = phaseRecords.filter((r: any) =>
+      String(r?.expected || '').toUpperCase() === 'UNLABELED'
+    )
+    const phaseFailures = phaseRecords
+      .filter((r: any) => ['FP', 'REVIEW', 'FN', 'ERR', 'TIMEOUT'].includes(classify(r)))
+      .slice(0, 30)
+      .map((r: any) => ({
+        type: classify(r),
+        model: r.model_name || 'Unknown model',
+        format: getFormat(r),
+        reason: r.error || r.summary || 'No detailed reason supplied'
+      }))
+    const previousPhase = activePhases
+      .filter(p => p.phase_id < currentPhase.phase_id)
+      .sort((a, b) => b.phase_id - a.phase_id)[0]
+
+    setQwenLoading(true)
+    setQwenSource('Querying local Qwen2.5-Coder:3B…')
+
+    fetch('/api/v1/qwen/summary', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        phase_id: `${overviewScope}-${run?.run_id || 'global'}-${currentPhase.phase_id}`,
+        phase_name: currentPhase.name,
+        metrics: phaseMetrics,
+        prev_phase_name: previousPhase?.name || null,
+        prev_metrics: previousPhase?.metrics || null,
+        total_files: phaseRecords.length,
+        labeled_count: labeled.length,
+        unlabeled_count: unlabeled.length,
+        unlabeled_samples: unlabeled.slice(0, 10).map((r: any) => r.model_name || r.sample_id),
+        formats_present: [...new Set(phaseRecords.map((r: any) => getFormat(r)))],
+        failures: phaseFailures,
+        top_clusters: phaseFailures.slice(0, 5).map(f => f.reason).join(' | '),
+      })
+    })
+      .then(async response => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data?.error || `Qwen endpoint returned HTTP ${response.status}`)
+        if (!data?.summary) throw new Error('Qwen endpoint returned an empty summary')
+        setQwenSummary(data.summary)
+        setQwenSource(data.source || (data.ollama_live ? 'Qwen2.5-Coder:3B (Live Ollama)' : 'Deterministic Telemetry Fallback'))
+      })
+      .catch(error => {
+        if (error?.name === 'AbortError') return
+        setQwenSummary(`Diagnostic summary unavailable: ${error?.message || 'Could not reach the Qwen summary endpoint.'}`)
+        setQwenSource('Endpoint unavailable')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setQwenLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [currentPhase, activeScopeAllRecords, activePhases, overviewScope, run?.run_id])
+
   const filtered = useMemo(() => {
     const base =
       filter === 'All outcomes'
         ? activeScopeAllRecords
         : filter === 'Failures'
-          ? activeScopeAllRecords.filter((r: any) => ['FP', 'FN', 'ERR', 'TIMEOUT'].includes(classify(r)))
+          ? activeScopeAllRecords.filter((r: any) => ['FP', 'REVIEW', 'FN', 'ERR', 'TIMEOUT'].includes(classify(r)))
           : filter === 'UNKNOWN'
             ? unlabeledRecords
             : activeScopeAllRecords.filter((r: any) => classify(r) === filter)
@@ -483,69 +628,7 @@ async function runBulkPreview(textToPreview?: string) {
   const accuracy = labeledRecords.length
     ? ((labeledCounts.TP + labeledCounts.TN) / labeledCount) * 100
     : 0
-const _visibleRuns = useMemo(
-    () => runs.filter(r => date === 'All time' || Date.now() - Date.parse(r.timestamp) < (date === 'Last 24 hours' ? 1 : 7) * 86400000),
-    [runs, date]
-  )
 
-  // Fetch live Qwen2.5-Coder:3B summary whenever active phase, run, or scope changes
-  useEffect(() => {
-    if (!currentPhase || !records.length) return
-    let cancelled = false
-    setQwenLoading(true)
-    const topClusters = grouped.slice(0, 3).map(g => `${g.outcome}:${g.token} (${g.count})`).join(', ')
-    const topOpcodes = opcodeEntries.slice(0, 4).map(([k, v]) => `${k}=${v}`).join(', ')
-
-    // Compute exact phase-over-phase progression delta for Qwen synthesis
-    const currIdx = activePhases.findIndex(p => p.phase_id === currentPhase.phase_id)
-    const prevPhase = currIdx > 0 ? activePhases[currIdx - 1] : null
-    const prevM = prevPhase ? (prevPhase.metrics || matrix(prevPhase.records)) : null
-    const deltaLine = prevM
-      ? `• Phase-over-Phase Upgrade Delta (${String(prevPhase?.name ?? '').split('·')[0].trim()} → Phase ${currentPhase.phase_id}): Reduced False Positives by ${prevM.FP - counts.FP} (${prevM.FP} → ${counts.FP}), False Negatives by ${prevM.FN - counts.FN} (${prevM.FN} → ${counts.FN}), and Execution Errors by ${prevM.ERR - counts.ERR} (${prevM.ERR} → ${counts.ERR}) via Microsoft ORT domain allowlisting (com.microsoft), GGUF non-SSTI imatrix filtering, and Stage 4 Agentic ReAct monotonic triage.`
-      : `• Initial Baseline Ingestion (Phase ${currentPhase.phase_id}): Established baseline telemetry across ${records.length} artifacts (${ opcodeEntries.length ? 'dominant opcodes: ' + topOpcodes : 'multi-format AST profile'}).`
-    const instantSummary = `• Telemetry Verification (${currentPhase.name} @ ${currentPhase.commit}): Evaluated ${records.length} unique artifacts achieving ${accuracy?.toFixed(2)}% classification fidelity (${counts.TP} TP, ${counts.TN} TN, ${counts.FP} FP, ${counts.FN} FN, ${counts.ERR} ERR).\n${deltaLine}\n• Root-Cause & Security Gate Status: ${counts.FP + counts.FN + counts.ERR === 0 ? 'All 100% of evaluated artifacts passed the Stage 4 Symbolic VM + Qwen2.5-Coder:3B One-Way Monotonic Gate with zero false alarms.' : 'Active failure signatures isolated: [' + (topClusters || 'unclassified anomaly') + '] — queued for AST allowlist & gadget-chain refinement.'}`
-    setQwenSummary(instantSummary)
-    setQwenSource('qwen2.5-coder:3b · instant telemetry engine')
-    setQwenLoading(false)
-    if (false) fetch('/api/v1/qwen/summary', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        scope: overviewScope,
-        run_id: run?.run_id || 'global',
-        phase_id: `${overviewScope}_${run?.run_id || 'global'}_p${currentPhase.phase_id}_u${unlabeledRecords.length}_lbl${records.length}`,
-        phase_name: overviewScope === 'global' ? `Overall Global Corpus · ${currentPhase.name}` : `${run?.name || 'Run'} · ${currentPhase.name}`,
-        commit: currentPhase.commit,
-        total_files: corpusTotalWithUnlabeled,
-        labeled_count: records.length,
-        unlabeled_count: unlabeledRecords.length,
-        unlabeled_samples: unlabeledRecords.slice(0, 5).map((r: any) => `${r.model_name} (${getFormat(r)})`),
-        formats_present: [...new Set(activeScopeAllRecords.map((r: any) => getFormat(r)))],
-        metrics: counts,
-        prev_phase_name: hasPrev ? prevPhase?.name : null,
-        prev_metrics: hasPrev ? prevM : null,
-        top_clusters: topClusters,
-        failures: [
-          ...fpList.slice(0, 4).map((r: any) => ({ type: 'False Positive (Benign flagged as Malicious)', model: r.model_name, format: getFormat(r), reason: r.summary })),
-          ...fnList.slice(0, 4).map((r: any) => ({ type: 'False Negative (Missed Exploit)', model: r.model_name, format: getFormat(r), reason: r.summary })),
-          ...errList.slice(0, 3).map((r: any) => ({ type: 'Parser/Stream Error', model: r.model_name, format: getFormat(r), reason: r.error || r.summary }))
-        ]
-      })
-    })
-      .then(r => r.json())
-      .then(d => {
-        if (!cancelled && d.summary) {
-          setQwenSummary(d.summary)
-          setQwenSource(d.source || 'qwen2.5-coder:3b')
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setQwenLoading(false)
-      })
-
-    return () => { cancelled = true }
-  }, [overviewScope, run?.run_id, currentPhase?.phase_id, records.length, unlabeledRecords.length, corpusTotalWithUnlabeled, counts.TP, counts.TN, counts.FP, counts.FN, counts.ERR])
 
   async function loadRuns() {
     setLoadingRuns(true)
@@ -583,9 +666,7 @@ const _visibleRuns = useMemo(
     document.addEventListener('keydown', close)
     return () => document.removeEventListener('keydown', close)
   }, [uploading])
-  useEffect(() => { setPage(0) }, [filter, query, runId, activePhaseId, overviewScope])
-
-  async function upload() {
+async function upload() {
     if (!file) return
     setUploading(true); setUploadError('')
     try {
@@ -902,109 +983,30 @@ const _visibleRuns = useMemo(
 
             <div className="chart-grid">
               <section className="panel latency-panel"><div className="panel-heading"><div><h2>Execution latency</h2><p>Static checks and sandbox execution profiles</p></div><Badge>Phase {currentPhase?.phase_id} samples</Badge></div><LatencyChart records={records} /><div className="chart-footer"><span><i className="legend-square static" />Layer 1 · Static analysis</span><span><i className="legend-square sandbox" />Layer 2 · Sandbox</span><span className="push"><Zap size={12} /> Lower is better</span></div></section>
-              <section className="panel outcome-panel"><div className="panel-heading"><div><h2>Outcome distribution</h2><p>Classification across {currentPhase?.name}</p></div><Activity size={17} /></div><div className="donut-content"><Donut counts={counts} total={corpusTotalWithUnlabeled} /><div className="donut-legend">{[['TP', 'True positive'], ['TN', 'True negative'], ['FP', 'False positive'], ['FN', 'False negative'], ['ERR', 'Error'], ['TIMEOUT', 'Timeout'], ...(counts.UNKNOWN ? [['UNKNOWN', 'Unclassified']] : [])].map(([key, label]) => <div key={key}><i className={`legend-square ${key}`} /><span>{label}</span><strong>{counts[key as Outcome]}</strong></div>)}</div></div><div className="outcome-footer"><ShieldCheck size={15} /><span>{((100 * (labeledCounts.TP + labeledCounts.TN)) / labeledCount)?.toFixed(2)}% of models classified correctly</span></div></section>
+              <section className="panel outcome-panel"><div className="panel-heading"><div><h2>Outcome distribution</h2><p>Classification across {currentPhase?.name}</p></div><Activity size={17} /></div><div className="donut-content"><Donut counts={counts} total={corpusTotalWithUnlabeled} /><div className="donut-legend">{[['TP', 'True positive'], ['TN', 'True negative'], ['FP', 'False positive'], ['REVIEW', 'Needs review'], ['FN', 'False negative'], ['ERR', 'Error'], ['TIMEOUT', 'Timeout'], ...(counts.UNKNOWN ? [['UNKNOWN', 'Unclassified']] : [])].map(([key, label]) => <div key={key}><i className={`legend-square ${key}`} /><span>{label}</span><strong>{counts[key as Outcome]}</strong></div>)}</div></div><div className="outcome-footer"><ShieldCheck size={15} /><span>{((100 * (labeledCounts.TP + labeledCounts.TN)) / labeledCount)?.toFixed(2)}% of models classified correctly</span></div></section>
             </div>
           </>}
 
-          <section className="panel failure-panel">
-                  <div className="panel-heading" style={{ flexWrap: 'wrap', gap: '10px' }}>
-                    <div className="inline-heading">
-                      <h2>Failure explorer · Detailed phase analysis</h2>
-                      <span className="number-pill">{filtered.length}</span>
-                      <span className="muted heading-description">Phase {currentPhase?.phase_id} · {currentPhase?.name}</span>
-                    </div>
-                    <div className="table-controls">
-                      <div className="table-tabs">
-                        {(['Failures', 'UNKNOWN', 'All outcomes'] as const).map(t => (
-                          <button
-                            key={t}
-                            type="button"
-                            className={tab === t ? 'active' : ''}
-                            onClick={() => setTab(t)}
-                          >
-                            {t}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="search-input">
-                        <Search size={14} />
-                        <input
-                          value={query}
-                          onChange={e => setQuery(e.target.value)}
-                          placeholder="Filter model, sha256, format, summary…"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>MODEL / ARTIFACT</th>
-                          <th>FORMAT</th>
-                          <th>OUTCOME</th>
-                          <th>EXPECTED (2-STEP EDIT)</th>
-                          <th>SCANNER VERDICT</th>
-                          <th>LATENCY</th>
-                          <th>DETAILED AST &amp; ROOT-CAUSE SUMMARY</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filtered.map((r: any, idx: number) => {
-                          const out = classify(r)
-                          const sid = String(r.sample_id || '')
-                          return (
-                            <tr key={sid + idx} onClick={() => setDetail(r)}>
-                              <td>
-                                <div className="model-cell">
-                                  <div className="file-icon"><FileJson size={16} /></div>
-                                  <div>
-                                    <strong>{r.model_name}</strong>
-                                    <code>sha256:{sid.slice(0, 12)}…</code>
-                                  </div>
-                                </div>
-                              </td>
-                              <td><code>{getFormat(r)}</code></td>
-                              <td>
-                                <Badge tone={out === 'TP' || out === 'TN' ? 'success' : out === 'FP' || out === 'FN' ? 'danger' : 'warning'}>
-                                  {out}
-                                </Badge>
-                              </td>
-                              <td onClick={e => e.stopPropagation()}>
-                                <ThemeDropdown
-                                  value={String(r.expected || 'UNLABELED').toUpperCase()}
-                                  tone={r.expected === 'BENIGN' ? 'success' : r.expected === 'MALICIOUS' ? 'danger' : 'unlabeled'}
-                                  minWidth="145px"
-                                  options={[
-                                    { value: 'BENIGN', label: 'Benign (Verified)' },
-                                    { value: 'MALICIOUS', label: 'Malicious (Verified)' },
-                                    { value: 'UNLABELED', label: 'Mark Unlabeled' }
-                                  ]}
-                                  onChange={val => {
-                                    if (val === 'BENIGN' || val === 'MALICIOUS' || val === 'UNLABELED') {
-                                      requestExpectedLabelChange(r, val as any, String(r.expected || '').toUpperCase() !== 'UNLABELED')
-                                    }
-                                  }}
-                                />
-                              </td>
-                              <td>
-                                <Badge tone={r.verdict === 'MALICIOUS' ? 'danger' : r.verdict === 'BENIGN' ? 'success' : 'neutral'}>
-                                  {r.verdict}
-                                </Badge>
-                              </td>
-                              <td><code>{((r.latency_s || 0) * 1000).toFixed(1)} ms</code></td>
-                              <td style={{ maxWidth: '340px', overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.summary}>
-                                {r.summary}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
+          {(view === 'Overview' || view === 'Failure explorer') && (
+              <section className="panel failure-panel">
+              <div className="panel-heading" style={{ flexWrap: 'wrap', gap: '10px' }}><div className="inline-heading"><h2>Failure explorer · {currentPhase?.name}</h2><span className="number-pill">{failures.length}</span><span className="muted heading-description">TP:{counts.TP} · TN:{counts.TN} · FP:{counts.FP} · REVIEW:{counts.REVIEW ?? 0} · FN:{counts.FN} · Unlabeled:{counts.UNKNOWN}</span></div><div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>{activePhases.map(p => { const pm = matrix(p.records || []); const isSel = currentPhase?.phase_id === p.phase_id; return <button key={p.phase_id} className="button" onClick={() => { setActivePhaseId(p.phase_id); setPage(0) }} style={{ padding: '5px 9px', fontSize: '9.5px', fontWeight: 600, background: isSel ? '#0b7664' : '#f8faf9', color: isSel ? '#fff' : '#273831', borderColor: isSel ? '#0b7664' : '#d5e0d9' }}>Phase {p.phase_id} (FP:{pm.FP} REVIEW:{pm.REVIEW ?? 0} FN:{pm.FN})</button> })}<button className="text-button" style={{ marginLeft: '8px' }} onClick={() => { setView(view === 'Overview' ? 'Failure explorer' : 'Overview'); setPage(0) }}>{view === 'Overview' ? 'Open Root-Cause Clusters' : 'Back to overview'}<ArrowRight size={14} /></button></div></div>
+              <div className="table-controls"><div className="table-tabs">{['Failures', 'UNKNOWN', 'All outcomes'].map(tab => <button key={tab} className={filter === tab ? 'selected' : ''} onClick={() => { setFilter(tab); setPage(0) }}>{tab === 'UNKNOWN' ? 'Unlabeled Sets' : tab}{tab === 'Failures' && <span>{failures.filter(r => classify(r) !== 'UNKNOWN').length}</span>}{tab === 'UNKNOWN' && <span>{unlabeledRecords.length}</span>}</button>)}</div><div className="table-filters"><div className="search-field"><Search size={15} /><input aria-label="Search models" placeholder="Search model or hash..." value={query} onChange={e => setQuery(e.target.value)} />{query && <button aria-label="Clear search" onClick={() => setQuery('')}><X size={12} /></button>}</div><div className="filter-select"><SlidersHorizontal size={14} /><select aria-label="Filter outcome" value={filter} onChange={e => setFilter(e.target.value)}><option value="Failures">All failure types</option><option value="All outcomes">All outcomes</option>{metricInfo.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select><ChevronDown size={12} /></div></div></div>
+              <div className="table-scroll"><table><thead><tr><th>MODEL / ARTIFACT</th><th>TEAMMATE · RUN</th><th>EXPECTED (EDITABLE)</th><th>SCANNER VERDICT</th><th>OUTCOME</th><th>LATENCY <ChevronDown size={11} /></th><th>REASON / SUMMARY</th><th /></tr></thead><tbody>{filtered.slice(page * 5, page * 5 + 5).map((r: any, i: number) => <tr key={String(r.sample_id || '') + i} onClick={() => setDetail(r)} tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setDetail(r) }}><td><div className="model-cell"><div className="file-icon"><FileJson size={17} /></div><div><strong>{r.model_name}</strong><code>{getFormat(r)} · sha256:{String(r.sample_id || '').slice(0, 6)}…{String(r.sample_id || '').slice(-6)}</code></div></div></td><td><div><strong style={{ fontSize: '10px', color: '#0b7664', display: 'block' }}>{r.uploaded_by || 'Sandesh'}</strong><code style={{ fontSize: '8.5px', color: '#7d8983' }}>{r.source_run || run?.name || 'eval_run'}</code></div></td><td onClick={e => e.stopPropagation()}><select aria-label={`Expected verdict for ${r.model_name}`} value={String(r.expected || 'UNLABELED').toUpperCase()} onChange={e => requestExpectedLabelChange(r, e.target.value as 'BENIGN' | 'MALICIOUS' | 'UNLABELED', false)} style={{ padding: '4px 7px', borderRadius: '4px', border: '1px solid #d0ddd4', background: String(r.expected || '').toUpperCase() === 'UNLABELED' ? '#fffbeb' : '#f8faf9', color: String(r.expected || '').toUpperCase() === 'UNLABELED' ? '#b45309' : '#273831', fontSize: '9.5px', fontWeight: 600, cursor: 'pointer' }}><option value="BENIGN">BENIGN</option><option value="MALICIOUS">MALICIOUS</option><option value="UNLABELED">UNLABELED</option></select></td><td>
+  {(r.features?.raw_verdict === 'SUSPICIOUS' || r.verdict === 'SUSPICIOUS') ? (
+    <button className="pill suspicious" onClick={(e) => { e.stopPropagation(); setSelectedRecord(r); }} style={{ cursor: 'pointer' }}>
+      SUSPICIOUS
+    </button>
+  ) : (
+    <Badge tone={r.verdict === 'MALICIOUS' ? 'danger' : r.verdict === 'BENIGN' ? 'success' : 'neutral'}>
+      {String(r.verdict || 'BENIGN')}
+    </Badge>
+  )}
+</td><td><Badge tone={classify(r) === 'FP' || classify(r) === 'REVIEW' ? 'warning' : classify(r) === 'FN' ? 'danger' : classify(r) === 'TP' || classify(r) === 'TN' ? 'success' : 'neutral'}>{classify(r) === 'UNKNOWN' ? 'UNLABELED' : classify(r) === 'REVIEW' ? 'NEEDS REVIEW' : classify(r)}</Badge></td><td><code>{Number(r.latency_s || 0.012).toFixed(3)}<span className="muted"> s</span></code></td><td style={{ maxWidth: '260px', overflow: 'hidden', textOverflow: 'ellipsis' }} title={String(r.summary || '')}><span style={{ fontSize: '9.5px', color: '#536d5c' }}>{String(r.summary || 'Verified clean')}</span></td><td><button aria-label={`Inspect ${r.model_name}`} className="row-arrow"><ChevronRight size={16} /></button></td></tr>)}</tbody></table>{!filtered.length && <div className="empty-state"><Search size={25} /><h3>No matching samples</h3><p>All samples in this phase passed or try clearing filters.</p><button className="button" onClick={() => { setFilter('All outcomes'); setQuery('') }}>Show all models in phase</button></div>}</div>
+              <div className="table-footer"><span>Showing {filtered.length ? page * 5 + 1 : 0}–{Math.min(page * 5 + 5, filtered.length)} of {filtered.length} samples</span><div><span>5 per page</span><button className="pagination-button" disabled={!page} onClick={() => setPage(p => p - 1)} aria-label="Previous page"><ChevronLeft size={15} /></button><span className="page-number">{page + 1}</span><button className="pagination-button" disabled={(page + 1) * 5 >= filtered.length} onClick={() => setPage(p => p + 1)} aria-label="Next page"><ChevronRight size={15} /></button></div></div>
+            </section>
+            )}
 
-              {(view === 'Overview' || view === 'Failure explorer') && (
+            {(view === 'Overview' || view === 'Failure explorer') && (
                 <section className="panel failure-panel" style={{ marginTop: '20px' }}>
                   <div className="panel-heading" style={{ flexWrap: 'wrap', gap: '12px' }}>
                     <div>
@@ -1105,7 +1107,7 @@ const _visibleRuns = useMemo(
                         <tbody>
                           {unlabeledRecords.map((ur: any, idx: number) => {
                             const sid = String(ur.sample_id || '')
-                            const isChecked = selectedUnlabeledIds.includes(sid)
+                            const isChecked = selectedUnlabeledSet.has(sid)
                             return (
                               <tr key={sid + idx} onClick={() => setDetail(ur)} style={isChecked ? { background: '#eef7f3' } : undefined}>
                                 <td onClick={e => e.stopPropagation()}>
@@ -1175,6 +1177,175 @@ const _visibleRuns = useMemo(
                   )}
                 </section>
               )}
+
+            <section className="panel" style={{ padding: '18px 22px', marginTop: '18px', background: 'linear-gradient(135deg, rgba(11,118,100,0.05) 0%, rgba(255,255,255,0.98) 100%)', border: '1px solid rgba(11,118,100,0.22)' }}>
+              <div className="panel-heading" style={{ marginBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Sparkles size={18} style={{ color: '#0b7664' }} />
+                  <div>
+                    <h2>Qwen2.5-Coder:3B · Live Phase {currentPhase?.phase_id} Diagnostic Summary</h2>
+                    <p>Generated from live server telemetry for {overviewScope === 'global' ? 'Global Deduplicated Corpus' : run?.name} ({currentPhase?.name})</p>
+                  </div>
+                </div>
+                <Badge tone="success">{qwenLoading ? 'Querying Ollama…' : qwenSource}</Badge>
+              </div>
+              <div style={{ fontSize: '13px', lineHeight: 1.65, whiteSpace: 'pre-line', color: '#1e293b', background: 'rgba(255,255,255,0.8)', padding: '12px 16px', borderRadius: '8px', border: '1px solid rgba(0,0,0,0.06)' }}>
+                {qwenSummary || 'Synthesizing phase telemetry with Qwen2.5-Coder:3B…'}
+              </div>
+            </section>
+
+                      {view === 'Failure explorer' && (
+              <section className="panel failure-panel" style={{ marginTop: '20px' }}>
+                <div className="panel-heading" style={{ flexWrap: 'wrap', gap: '12px' }}>
+                  <div>
+                    <div className="inline-heading">
+                      <h2>Phase-Specific Failure Signature Grouping · Expandable Root-Cause Clusters</h2>
+                      <span className="number-pill">{failures.filter(r => classify(r) !== 'UNKNOWN').length}</span>
+                    </div>
+                    <p>Phase-specific False Positives ({counts.FP}), False Negatives ({counts.FN}), and Errors ({counts.ERR} · {counts.TIMEOUT} Timeouts) grouped by identical error signature</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {activePhases.map(p => (
+                      <button
+                        key={p.phase_id}
+                        type="button"
+                        className={`button ${currentPhase?.phase_id === p.phase_id ? 'primary' : ''}`}
+                        style={{
+                          height: '28px',
+                          padding: '0 10px',
+                          fontSize: '11px',
+                          ...(currentPhase?.phase_id === p.phase_id ? { background: '#16765D', borderColor: '#16765D', color: '#fff' } : {})
+                        }}
+                        onClick={() => {
+                          setActivePhaseId(p.phase_id)
+                          setPage(0)
+                        }}
+                      >
+                        Phase {p.phase_id} ({p.records.filter((r: any) => ['FP', 'REVIEW', 'FN', 'ERR', 'TIMEOUT'].includes(classify(r))).length} fails)
+                      </button>
+                    ))}
+                    <Badge tone={counts.FP + counts.FN + counts.ERR > 0 ? 'warning' : 'success'}>
+                      Phase {currentPhase?.phase_id}: {counts.FP} FP · {counts.FN} FN · {counts.ERR} ERR
+                    </Badge>
+                  </div>
+                </div>
+
+                {(() => {
+                  const phaseFails = allPhaseRecords.filter((r: any) => ['FP', 'REVIEW', 'FN', 'ERR', 'TIMEOUT'].includes(classify(r)))
+                  if (phaseFails.length === 0) {
+                    return (
+                      <div className="empty-state" style={{ padding: '28px' }}>
+                        <CheckCheck size={22} />
+                        <h3>Zero Failure Signatures in {currentPhase?.name}</h3>
+                        <p>All verified models in this phase passed with 0 FP, 0 FN, and 0 Errors. Click an earlier phase button above to inspect historical failure clusters.</p>
+                      </div>
+                    )
+                  }
+                  const groups = new Map<string, { sig: string; outcome: string; format: string; items: Telemetry[] }>()
+                  for (const item of phaseFails) {
+                    const out = classify(item)
+                    const fmt = getFormat(item)
+                    const sigKey = `${out}__${String(item.error || item.summary || 'Unclassified Failure Signature').trim()}`
+                    const existing = groups.get(sigKey)
+                    if (existing) {
+                      existing.items.push(item)
+                    } else {
+                      groups.set(sigKey, {
+                        sig: String(item.error || item.summary || 'Unclassified Failure Signature').trim(),
+                        outcome: out,
+                        format: fmt,
+                        items: [item]
+                      })
+                    }
+                  }
+                  const clusterList = [...groups.entries()].sort((a, b) => b[1].items.length - a[1].items.length)
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+                      {clusterList.map(([key, grp]) => {
+                        const isOpen = expandedCluster === key
+                        return (
+                          <div
+                            key={key}
+                            style={{
+                              border: '1px solid var(--border)',
+                              borderRadius: '8px',
+                              background: '#fbfdfc',
+                              overflow: 'hidden'
+                            }}
+                          >
+                            <div
+                              onClick={() => setExpandedCluster(expandedCluster === key ? null : key)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: '10px 14px',
+                                cursor: 'pointer',
+                                background: '#f2f8f5',
+                                gap: '12px'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                                <Badge tone={grp.outcome === 'FP' ? 'warning' : 'danger'}>{grp.outcome}</Badge>
+                                <code>{grp.format}</code>
+                                <strong style={{ fontSize: '12px', color: '#102a20' }}>{grp.sig}</strong>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span className="number-pill">{grp.items.length} {grp.items.length === 1 ? 'model' : 'models'}</span>
+                                <ChevronDown
+                                  size={15}
+                                  style={{
+                                    transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                    transition: 'transform 0.15s ease'
+                                  }}
+                                />
+                              </div>
+                            </div>
+                            {isOpen && (
+                              <div className="table-scroll" style={{ borderTop: '1px solid var(--border)' }}>
+                                <table>
+                                  <thead>
+                                    <tr>
+                                      <th>AFFECTED MODEL / FILE</th>
+                                      <th>SHA-256</th>
+                                      <th>EXPECTED</th>
+                                      <th>SCANNER VERDICT</th>
+                                      <th>OUTCOME</th>
+                                      <th>LATENCY</th>
+                                      <th>DETAILED REASON</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {grp.items.map((m, idx) => (
+                                      <tr key={String(m.sample_id) + idx} onClick={() => setDetail(m)} style={{ cursor: 'pointer' }}>
+                                        <td><strong>{m.model_name}</strong></td>
+                                        <td><code>{String(m.sample_id || '').slice(0, 12)}…</code></td>
+                                        <td><Badge tone={m.expected === 'MALICIOUS' ? 'danger' : 'success'}>{m.expected}</Badge></td>
+                                        <td><Badge tone={m.verdict === 'MALICIOUS' ? 'danger' : 'success'}>{m.verdict}</Badge></td>
+                                        <td><Badge tone={grp.outcome === 'FP' ? 'warning' : 'danger'}>{grp.outcome}</Badge></td>
+                                        <td><code>{Number(m.latency_s || 0.01).toFixed(3)} s</code></td>
+                                        <td style={{ fontSize: '10.5px', color: '#475569' }}>{m.summary}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )
+                })()}
+              </section>
+            )}
+
+            {view === 'Evaluation runs' && (
+            <section className="panel">
+              <div className="panel-heading"><div><h2>Evaluation history</h2><p>{demo ? 'Illustrative runs · upload telemetry to begin your shared history' : 'Persisted deduplicated telemetry runs'}</p></div><select className="button" aria-label="Run date range" value={date} onChange={e => setDate(e.target.value)}><option>All time</option><option>Last 24 hours</option><option>Last 7 days</option></select></div>
+              <div className="table-scroll"><table><thead><tr><th>RUN</th><th>COMMIT</th><th>PHASES</th><th>SAMPLES</th><th>ACCURACY</th><th>STATUS</th><th /></tr></thead><tbody>{visibleRuns.map(r => { const m = matrix(r.records); return <tr key={r.run_id} onClick={() => { setRunId(r.run_id); setOverviewScope('particular'); setView('Overview') }} tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') { setRunId(r.run_id); setOverviewScope('particular'); setView('Overview') } }}><td><strong>{r.name || r.run_id.slice(0, 12)}</strong><small className="table-subtext">{new Date(r.timestamp).toLocaleString('en-US', { timeZone: 'UTC' })} UTC</small></td><td><code>{r.git_commit}</code></td><td><Badge tone="neutral">{r.phases?.length || 1} phases</Badge></td><td>{r.records.length.toLocaleString()}</td><td>{(((m.TP + m.TN) / Math.max(1, r.records.length)) * 100)?.toFixed(2)}%</td><td><Badge tone={m.FP + m.FN + m.ERR + m.TIMEOUT + m.UNKNOWN ? 'warning' : 'success'}>{m.FP + m.FN + m.ERR + m.TIMEOUT + m.UNKNOWN ? 'Needs review' : 'Passed'}</Badge></td><td><ChevronRight size={15} /></td></tr> })}</tbody></table>{!visibleRuns.length && <div className="empty-state">No runs in this date range.</div>}</div>
+            </section>
+          )}
 
           {view === 'Benchmark' && (
               <BenchmarkAnalyticsSuite
@@ -1642,7 +1813,8 @@ const _visibleRuns = useMemo(
           </section>
         </div>
       )}
-    </div>
+      <EvidenceModal record={selectedRecord} onClose={() => setSelectedRecord(null)} />
+</div>
   )
 }
 
@@ -1657,6 +1829,7 @@ function Donut({ counts, total }: { counts: Record<Outcome, number>; total: numb
     ['TP', '#0b7664'],
     ['TN', '#79bb9d'],
     ['FP', '#e2ab51'],
+['REVIEW', '#d97706'],
     ['FN', '#de7b64'],
     ['ERR', '#8d99a8'],
     ['TIMEOUT', '#b4a18e'],
@@ -1699,8 +1872,8 @@ function Donut({ counts, total }: { counts: Record<Outcome, number>; total: numb
       <div className="donut-center">
         <strong>{total}</strong>
         <span>{counts.UNKNOWN ? `${total - counts.UNKNOWN} + ${counts.UNKNOWN} UNLABELED` : 'TOTAL MODELS'}</span>
-      </div>
-    </div>
+</div>
+</div>
   )
 }
 
