@@ -6,6 +6,17 @@ import netlify from '@netlify/vite-plugin-tanstack-start'
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
+  server: {
+    watch: {
+      ignored: [
+        '**/.qwen_cache.json',
+        '**/.local_runs.json*',
+        '**/.global_corpus.json*',
+        '**/.verified_ground_truth.json*',
+        '**/*.bak*'
+      ]
+    }
+  },
   plugins: [
     tailwindcss(),
     netlify(),

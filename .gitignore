@@ -7,3 +7,12 @@ dist/
 *.bak
 *.backup-*
 *.tmp-*
+
+# Local secrets, logs, and backup clutter
+.enterprise_keys.json
+.live_intercepts.json
+hub.log
+*.bak*
+*.label-backup-*
+*.before-*
+*.broken-*

@@ -3,10 +3,11 @@ import { X, ShieldAlert, Code } from 'lucide-react';
 export function EvidenceModal({ record, onClose }: { record: any; onClose: () => void }) {
   if (!record) return null;
 
-  const td = record.technical_details ?? {};
+  const td = record.features ?? record.technical_details ?? {};
   const scan = td.keras_scan ?? {};
   const lambda = td.lambda_details?.[0] ?? scan.lambda_details?.[0] ?? record.lambda_details?.[0];
-  const remediation = td.remediation ?? scan.remediation ?? record.remediation ?? 'No remediation provided.';
+  const staticInfo = td.static ?? {};
+  const remediation = td.remediation ?? scan.remediation ?? record.remediation ?? (staticInfo.summary ? `Static check: ${staticInfo.summary}` : 'Inspect artifact manually or run in isolated sandbox before loading.');
 
   return (
     <div
@@ -54,7 +55,25 @@ export function EvidenceModal({ record, onClose }: { record: any; onClose: () =>
             </div>
           </div>
         ) : (
-          <p className="muted">No detailed bytecode provided. {record.summary ?? record.reason ?? ''}</p>
+          <div>
+            <p className="muted" style={{ marginBottom: 10 }}>{record.summary ?? record.reason ?? 'No detailed bytecode provided.'}</p>
+            {Boolean(staticInfo.summary || td.decided_by || (td.globals && td.globals.length > 0) || (td.stack_globals && td.stack_globals.length > 0)) && (
+              <pre className="features-code" style={{ maxHeight: 280, overflow: 'auto', background: '#1e293b', color: '#e2e8f0', padding: 14, borderRadius: 6 }}>
+                {JSON.stringify(
+                  {
+                    decided_by: td.decided_by,
+                    static: td.static,
+                    escalation: td.escalation,
+                    globals: td.globals,
+                    stack_globals: td.stack_globals,
+                    findings: scan.findings ?? td.findings,
+                  },
+                  null,
+                  2
+                )}
+              </pre>
+            )}
+          </div>
         )}
       </div>
     </div>

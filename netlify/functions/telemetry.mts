@@ -606,7 +606,7 @@ export default async (req: Request) => {
         const cacheKey = `v3_narrative__${phaseId}__tot:${totalFiles}__lbl:${labeledCount}__unlbl:${unlabeledCount}__fp:${metrics.FP}__fn:${metrics.FN}__err:${metrics.ERR || 0}`
         const cache = loadQwenCache()
         if (cache[cacheKey] && !body?.force_refresh) {
-          return Response.json({ summary: cache[cacheKey], cached: true })
+          return Response.json({ summary: cache[cacheKey], source: 'Cached Phase Diagnostic', cached: true })
         }
 
         const prompt = [
@@ -648,6 +648,9 @@ export default async (req: Request) => {
             const rawText = String(oData?.response || '').trim()
             if (rawText.length > 40) {
               generatedSummary = rawText
+              cache[cacheKey] = generatedSummary
+              saveQwenCache(cache)
+              return Response.json({ summary: generatedSummary, source: 'Qwen2.5-Coder:3B (Live Ollama)', ollama_live: true, cached: false })
             }
           }
         } catch {}
@@ -689,7 +692,7 @@ export default async (req: Request) => {
 
         cache[cacheKey] = generatedSummary
         saveQwenCache(cache)
-        return Response.json({ summary: generatedSummary, cached: false })
+        return Response.json({ summary: generatedSummary, source: 'Deterministic Telemetry Fallback', ollama_live: false, cached: false })
       } catch (e: any) {
         return Response.json({ error: e?.message || 'Qwen summary error' }, { status: 500 })
       }

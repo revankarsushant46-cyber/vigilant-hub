@@ -182,7 +182,7 @@ export function parseTelemetry(raw: string, sourceRunName = 'Batch Upload'): Tel
         model_name: String(r.model_name || 'unknown'),
         git_commit: String(r.git_commit || 'eae83f1'),
         expected,
-        verdict: (['MALICIOUS', 'BENIGN', 'ERROR', 'TIMEOUT', 'UNKNOWN'].includes(r.verdict) ? r.verdict : 'UNKNOWN') as Verdict,
+        verdict: ((v => v === 'CLEAN' ? 'BENIGN' : (v === 'REVIEW' || v.includes('SUSP')) ? 'SUSPICIOUS' : ['MALICIOUS', 'BENIGN', 'SUSPICIOUS', 'ERROR', 'TIMEOUT', 'UNKNOWN'].includes(v) ? v : 'UNKNOWN')(String(r.verdict || '').toUpperCase().trim())) as Verdict,
         confidence: String(r.confidence || (expected === 'UNLABELED' ? 'MEDIUM' : 'HIGH')),
         summary: String(r.summary || r.reason || ''),
         latency_s: Number(latS || 0.012),
@@ -190,6 +190,7 @@ export function parseTelemetry(raw: string, sourceRunName = 'Batch Upload'): Tel
         source_run: String(r.source_run || sourceRunName),
         uploaded_by: String(r.uploaded_by || inferredUploader),
         features: {
+          ...feats,
           globals: Array.isArray(feats.globals) ? feats.globals : [],
           stack_globals: Array.isArray(feats.stack_globals) ? feats.stack_globals : [],
           op_counts: feats.op_counts && typeof feats.op_counts === 'object' ? feats.op_counts : {},
