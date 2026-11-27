@@ -365,63 +365,8 @@ function Hub() {
   const selectedUnlabeledSet = useMemo(() => new Set(selectedUnlabeledIds), [selectedUnlabeledIds])
 
   // Exact unique record count from globalCorpusData.current_records (keyed by 64-char SHA-256)
-function normalizeBulkLabelInput(rawText: string): string {
-    const trimmed = rawText.trim()
-    if (!trimmed) return ''
-    const normLabel = (v: unknown) => {
-      const s = String(v ?? '').trim().toUpperCase()
-      if (s === 'BENIGN' || s === 'SAFE' || s === 'CLEAN' || s === '0' || s === 'FALSE') return 'BENIGN'
-      if (s === 'MALICIOUS' || s === 'FLAGGED' || s === '1' || s === 'TRUE') return 'MALICIOUS'
-      if (s === 'UNLABELED' || s === 'UNKNOWN') return 'UNLABELED'
-      return s
-    }
-    const extractPair = (obj: any): [string, string] | null => {
-      if (!obj || typeof obj !== 'object') return null
-      const sid = String(obj.sample_id || obj.sha256 || obj.hash || obj.id || '').trim()
-      const exp = normLabel(obj.expected ?? obj.label ?? obj.ground_truth ?? obj.truth)
-      return sid && exp ? [sid, exp] : null
-    }
-    // JSON array or JSONL
-    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-      const rows: string[] = ['sample_id,expected']
-      try {
-        if (trimmed.startsWith('[')) {
-          const arr = JSON.parse(trimmed)
-          if (Array.isArray(arr)) arr.forEach(item => { const pair = extractPair(item); if (pair) rows.push(`${pair[0]},${pair[1]}`) })
-        } else {
-          for (const line of trimmed.split(/\r?\n/)) {
-            const l = line.trim()
-            if (!l.startsWith('{')) continue
-            try { const pair = extractPair(JSON.parse(l)); if (pair) rows.push(`${pair[0]},${pair[1]}`) } catch {}
-          }
-        }
-        if (rows.length > 1) return rows.join('\n')
-      } catch {}
-    }
-    // Multi-column CSV/TSV with header
-    const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
-    if (lines.length > 1) {
-      const sep = lines[0].includes('\t') ? '\t' : ','
-      const headers = lines[0].split(sep).map(h => h.trim().replace(/^"|"$/g, '').toLowerCase())
-      const idIdx = headers.findIndex(h => ['sample_id', 'sha256', 'hash', 'id'].includes(h))
-      const expIdx = headers.findIndex(h => ['expected', 'label', 'ground_truth', 'truth'].includes(h))
-      if (idIdx !== -1 && expIdx !== -1 && (headers.length > 2 || idIdx !== 0 || expIdx !== 1)) {
-        const rows: string[] = ['sample_id,expected']
-        for (const line of lines.slice(1)) {
-          const cols = line.split(sep).map(c => c.trim().replace(/^"|"$/g, ''))
-          const sid = cols[idIdx] || ''
-          const exp = normLabel(cols[expIdx])
-          if (sid && exp) rows.push(`${sid},${exp}`)
-        }
-        if (rows.length > 1) return rows.join('\n')
-      }
-    }
-    return trimmed
-  }
-
-  async function runBulkPreview(textToPreview?: string) {
-    const rawPayload = typeof textToPreview === 'string' ? textToPreview : bulkCsvText
-    const payloadText = normalizeBulkLabelInput(rawPayload)
+async function runBulkPreview(textToPreview?: string) {
+    const payloadText = typeof textToPreview === 'string' ? textToPreview : bulkCsvText
     if (!payloadText.trim()) {
       setStatus('Please select a CSV file or paste sample_id,expected rows first.')
       return
@@ -436,8 +381,7 @@ function normalizeBulkLabelInput(rawText: string): string {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Bulk preview failed')
-      setBulkCsvText(payloadText)
-      setBulkPreview({ ...data, _validatedCsv: payloadText })
+      setBulkPreview(data)
       setBulkConfirmAck(false)
     } catch (e: any) {
       setStatus(`Bulk preview error: ${e?.message || 'invalid CSV'}`)
@@ -450,11 +394,10 @@ function normalizeBulkLabelInput(rawText: string): string {
     if (!bulkPreview || !bulkConfirmAck || bulkBusy) return
     setBulkBusy(true)
     try {
-      const csvToSend = (bulkPreview?._validatedCsv || bulkCsvText || '').trim()
       const res = await fetch('/api/v1/global-corpus/bulk-label', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'apply', csv_text: csvToSend, updated_by: bulkReviewer })
+        body: JSON.stringify({ mode: 'apply', csv_text: bulkCsvText, updated_by: bulkReviewer })
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data?.error || 'Bulk apply failed')
@@ -470,9 +413,7 @@ function normalizeBulkLabelInput(rawText: string): string {
       await loadRuns()
       setStatus(`Bulk label update complete: ${data.summary?.applied || 0} applied, ${data.summary?.skipped || 0} skipped, ${data.summary?.failed || 0} failed.`)
     } catch (e: any) {
-      const msg = e?.message || 'error'
-      setStatus(`Bulk apply failed: ${msg}`)
-      setBulkResultSummary({ applied: 0, skipped: 0, failed: 1, error: msg })
+      setStatus(`Bulk apply failed: ${e?.message || 'error'}`)
     } finally {
       setBulkBusy(false)
     }
@@ -890,7 +831,7 @@ async function upload() {
 
           {status && <div className="notification" role="status"><CheckCheck size={16} />{status}<button aria-label="Dismiss" onClick={() => setStatus('')}><X size={15} /></button></div>}
 
-          <div className="toolbar" style={{ display: view === 'Benchmark' ? 'none' : undefined }}>
+          <div className="toolbar">
             <div className="toolbar-left">
               <span className="run-label">{overviewScope === 'global' && view === 'Overview' ? 'Corpus scope' : 'Evaluation run'}</span>
               {overviewScope === 'global' && view === 'Overview' ? (
@@ -1571,7 +1512,7 @@ async function upload() {
                   ref={bulkFileInputRef}
                   hidden
                   type="file"
-                  accept=".csv,.txt,.json,.jsonl"
+                  accept=".csv,.txt,.json"
                   onChange={e => {
                     const f = e.target.files?.[0]
                     if (!f) return

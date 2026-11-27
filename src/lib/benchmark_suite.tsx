@@ -156,12 +156,10 @@ function BenchDropdown({
  * Builds the deduplicated Global Benchmark Corpus across ALL runs independently of Overview's selected run,
  * tagging each artifact with every evaluation run (`matched_runs`) whose SHA-256 `sample_id` or filename matches.
  */
-export type UploadedBenchFile = { name: string; text: string }
-
 export function buildIndependentBenchmarkCorpus(
   runs: Run[],
-  uploads: UploadedBenchFile[] | string,
-  uploadedFileName = ''
+  rawUploadedText: string,
+  uploadedFileName: string
 ): {
   rows: ComparativeRow[]
   scanners: string[]
@@ -177,6 +175,8 @@ export function buildIndependentBenchmarkCorpus(
     const sid = String(r.sample_id || baseName).trim()
     const fmt = detectFormat(mname, r.features?.format)
     const exp = normalizeExpected(r.expected)
+    const ver = r.error ? 'ERROR' : normalizeVerdict(r.verdict)
+    const latMs = Number((r as any).latency_ms || (r.latency_s ? r.latency_s * 1000 : 11.2))
 
     const existingKey =
       (sid && byKey.has(sid) ? sid : null) ||
@@ -200,7 +200,14 @@ export function buildIndependentBenchmarkCorpus(
       format: fmt,
       expected: exp,
       matched_runs: runLabel ? [runLabel] : [],
-      scanners: {}
+      scanners: {
+        Vigilant: {
+          verdict: ver,
+          latency_ms: latMs > 0 ? latMs : 11.2,
+          confidence: String(r.confidence || 'HIGH'),
+          reason: String(r.summary || r.error || 'AST & Symbolic VM inspection')
+        }
+      }
     }
     byKey.set(sid, row)
     nameToKey.set(mname.toLowerCase(), sid)
@@ -244,26 +251,16 @@ export function buildIndependentBenchmarkCorpus(
     return created
   }
 
-  const uploadList: UploadedBenchFile[] = Array.isArray(uploads)
-    ? uploads
-    : (uploads.trim() ? [{ name: uploadedFileName || 'upload.csv', text: uploads }] : [])
+  const trimmed = rawUploadedText.trim()
   let ingestedCount = 0
   const externalScannerSet = new Set<string>()
   const uploadedSampleKeys = new Set<string>()
+  const defaultScannerFromFilename =
+    uploadedFileName.toLowerCase().includes('pickle') ? 'PickleScan' :
+    uploadedFileName.toLowerCase().includes('modelscan') ? 'ModelScan' :
+    uploadedFileName.toLowerCase().includes('fickling') ? 'Fickling' : 'External Scanner'
 
-  const normalizeScannerName = (raw: string): string => {
-    const low = raw.trim().toLowerCase()
-    if (low === 'vigilant') return 'Vigilant'
-    if (low === 'vigilant_strict') return 'Vigilant (Strict)'
-    if (low === 'vigilant_lenient') return 'Vigilant (Lenient)'
-    if (low.includes('pickle')) return 'PickleScan'
-    if (low.includes('vigilant')) return 'Vigilant'
-    if (low.includes('modelscan')) return 'ModelScan'
-    if (low.includes('fickling')) return 'Fickling'
-    return raw.trim() || 'External Scanner'
-  }
-
-  const ingestObject = (obj: any, idx: number, defaultScanner: string) => {
+  const ingestObject = (obj: any, idx: number) => {
     if (!obj || typeof obj !== 'object') return
     const mname = String(obj.model_name || obj.filename || obj.file || obj.artifact || obj.path || obj.scanner?.file || `sample_${idx}`).trim()
     const sid = String(obj.sample_id || obj.sha256 || obj.hash || obj.id || '').trim()
@@ -319,47 +316,33 @@ export function buildIndependentBenchmarkCorpus(
       return
     }
 
-    const sNameRaw = String(obj.scanner || obj.scanner_name || obj.tool || obj.engine || defaultScanner).trim()
-    const sName = normalizeScannerName(sNameRaw)
+    const sNameRaw = String(obj.scanner || obj.scanner_name || obj.tool || obj.engine || defaultScannerFromFilename).trim()
+    const sName = sNameRaw.toLowerCase().includes('vigilant') ? 'Vigilant' : sNameRaw
     externalScannerSet.add(sName)
-    const rawVerdict = obj.verdict ?? obj.prediction ?? obj.result ?? obj.status ?? (
-      obj.flagged !== undefined && String(obj.flagged).trim() !== ''
-        ? (String(obj.flagged).trim().toLowerCase() === 'true' ? 'MALICIOUS' : 'BENIGN')
-        : undefined
-    )
-    const latSec = obj.latency_s ?? obj.elapsed_s ?? obj.sec ?? obj.seconds
     row.scanners[sName] = {
-      verdict: normalizeVerdict(rawVerdict),
-      latency_ms: Number(obj.latency_ms ?? (latSec ? Number(latSec) * 1000 : 0)),
+      verdict: normalizeVerdict(obj.verdict ?? obj.prediction ?? obj.result ?? obj.status),
+      latency_ms: Number(obj.latency_ms ?? (obj.latency_s ? Number(obj.latency_s) * 1000 : 0)),
       confidence: String(obj.confidence || 'HIGH'),
       reason: String(obj.summary || obj.reason || obj.error || obj.notes || 'Evaluated')
     }
     ingestedCount++
   }
 
-  for (const uf of uploadList) {
-    const trimmed = uf.text.trim()
-    if (!trimmed) continue
-    const defaultScanner = normalizeScannerName(
-      uf.name.toLowerCase().includes('pickle') ? 'PickleScan' :
-      uf.name.toLowerCase().includes('modelscan') ? 'ModelScan' :
-      uf.name.toLowerCase().includes('fickling') ? 'Fickling' :
-      uf.name.toLowerCase().includes('vigilant') ? 'Vigilant' : 'External Scanner'
-    )
+  if (trimmed) {
     try {
       if (trimmed.startsWith('[')) {
         const arr = JSON.parse(trimmed)
-        if (Array.isArray(arr)) arr.forEach((item, i) => ingestObject(item, i, defaultScanner))
+        if (Array.isArray(arr)) arr.forEach((item, i) => ingestObject(item, i))
       } else if (trimmed.startsWith('{') && !trimmed.includes('\n{')) {
         const parsed = JSON.parse(trimmed)
         const list = parsed.records || parsed.rows || parsed.samples || parsed.results || [parsed]
-        if (Array.isArray(list)) list.forEach((item, i) => ingestObject(item, i, defaultScanner))
+        if (Array.isArray(list)) list.forEach((item, i) => ingestObject(item, i))
       } else {
         const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
         const jsonLines = lines.filter(l => l.startsWith('{') && l.endsWith('}'))
         if (jsonLines.length > 0) {
           jsonLines.forEach((l, i) => {
-            try { ingestObject(JSON.parse(l), i, defaultScanner) } catch {}
+            try { ingestObject(JSON.parse(l), i) } catch {}
           })
         } else if (lines.length > 1) {
           const sep = lines[0].includes('\t') ? '\t' : ','
@@ -368,7 +351,7 @@ export function buildIndependentBenchmarkCorpus(
             const cols = line.split(sep).map(c => c.trim().replace(/^"|"$/g, ''))
             const rec: Record<string, string> = {}
             headers.forEach((h, ci) => { rec[h] = cols[ci] || '' })
-            ingestObject(rec, idx, defaultScanner)
+            ingestObject(rec, idx)
           })
         }
       }
@@ -400,9 +383,8 @@ export function buildIndependentBenchmarkCorpus(
     .filter(d => d.matchedCount > 0)
 
   const scanners = Array.from(new Set(['Vigilant', ...externalScannerSet, 'PickleScan', 'ModelScan', 'Fickling']))
-  const uploadedNames = uploadList.map(u => u.name).join(', ')
-  const summaryNote = uploadList.length > 0
-    ? `SHA-256 Matched ${ingestedCount} uploaded records (${uploadedNames}) across ${evaluatedRunDatasets.length} dataset runs`
+  const summaryNote = uploadedFileName
+    ? `SHA-256 Matched ${ingestedCount} uploaded records (${uploadedFileName}) across ${evaluatedRunDatasets.length} dataset runs`
     : `Overall Global Corpus (${allRows.length} unique SHA-256 artifacts across ${evaluatedRunDatasets.length} evaluated runs)`
 
   return {
@@ -760,48 +742,10 @@ export function BenchmarkAnalyticsSuite({
   pdfTriggerCount?: number
   uploadTriggerCount?: number
 }) {
-  const BENCH_STORAGE_KEY = 'vigilant_hub_bench_uploads_v1'
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedBenchFile[]>(() => {
-    try {
-      const saved = localStorage.getItem(BENCH_STORAGE_KEY)
-      const parsed = saved ? JSON.parse(saved) : []
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
-    }
-  })
-  useEffect(() => {
-    try {
-      localStorage.setItem(BENCH_STORAGE_KEY, JSON.stringify(uploadedFiles))
-    } catch {}
-  }, [uploadedFiles])
-
-  useEffect(() => {
-    const hasVigShreya = uploadedFiles.some(
-      (f: any) => (f.runId || 'benchmark1-shreya') === 'benchmark1-shreya' && f.name.toLowerCase().includes('vigilant')
-    )
-    if (hasVigShreya) return
-    fetch('/bench_vigilant_Shreya.jsonl?v=agentic')
-      .then(r => (r.ok ? r.text() : ''))
-      .then(text => {
-        if (!text.trim()) return
-        setUploadedFiles(prev => {
-          if (prev.some((f: any) => (f.runId || 'benchmark1-shreya') === 'benchmark1-shreya' && f.name === 'bench_vigilant_Shreya.jsonl')) {
-            return prev
-          }
-          return [...prev, { name: 'bench_vigilant_Shreya.jsonl', text, runId: 'benchmark1-shreya' } as any]
-        })
-      })
-      .catch(() => {})
-  }, [])
-  const [selectedScanner, setSelectedScanner] = useState<string>('Vigilant')
+  const [rawUploadedText, setRawUploadedText] = useState<string>('')
+  const [uploadedFileName, setUploadedFileName] = useState<string>('')
+  const [selectedScanner, setSelectedScanner] = useState<string>('ALL')
   // Independent dataset filter: defaults to 'OVERALL' (Global Corpus) and does NOT depend on Overview page's run selector
-  const BENCH_RUN_OPTIONS = [
-    { value: 'benchmark1-shreya', label: 'benchmark1-shreya' },
-    { value: 'benchmark2', label: 'benchmark2' },
-    { value: 'benchmark3', label: 'benchmark3' },
-  ]
-  const [activeBenchRun, setActiveBenchRun] = useState<string>('benchmark1-shreya')
   const [benchDatasetScope, setBenchDatasetScope] = useState<string>('OVERALL')
   const [showAllSubpage, setShowAllSubpage] = useState<boolean>(false)
   const [searchQuery, setSearchQuery] = useState<string>('')
@@ -813,13 +757,9 @@ export function BenchmarkAnalyticsSuite({
   const scannerStripRef = useRef<HTMLDivElement>(null)
 
   // Build the independent Benchmark Corpus across ALL runs using SHA-256 matching
-  const activeRunFiles = useMemo(
-    () => uploadedFiles.filter((f: any) => (f.runId || 'benchmark1-shreya') === activeBenchRun),
-    [uploadedFiles, activeBenchRun]
-  )
   const { rows: fullCorpusRows, scanners: scannerNames, evaluatedRunDatasets, summaryNote } = useMemo(
-    () => buildIndependentBenchmarkCorpus(activeRunFiles.length > 0 ? runs : [], activeRunFiles),
-    [runs, activeRunFiles]
+    () => buildIndependentBenchmarkCorpus(runs, rawUploadedText, uploadedFileName),
+    [runs, rawUploadedText, uploadedFileName]
   )
 
   // Filter rows by the Benchmark page's OWN independent dataset selector (defaults to OVERALL)
@@ -833,13 +773,11 @@ export function BenchmarkAnalyticsSuite({
     [scannerNames, comparativeRows]
   )
 
-  const activeSummary = useMemo(() => {
-    if (selectedScanner !== 'ALL') {
-      return allSummaries.find(s => s.name === selectedScanner) || allSummaries[0]
-    }
-    const vig = allSummaries.find(s => s.name === 'Vigilant' && s.evaluated > 0)
-    return vig || allSummaries.find(s => s.evaluated > 0) || allSummaries[0]
-  }, [allSummaries, selectedScanner])
+  const activeScannerName = selectedScanner === 'ALL' ? 'Vigilant' : selectedScanner
+  const activeSummary = useMemo(
+    () => allSummaries.find(s => s.name === activeScannerName) || allSummaries[0],
+    [allSummaries, activeScannerName]
+  )
 
   const formatStats = useMemo(() => {
     const map = new Map<string, { count: number; latSum: number; lats: number[]; tp: number; tn: number; fp: number; fn: number; suspicious: number }>()
@@ -1015,13 +953,10 @@ export function BenchmarkAnalyticsSuite({
     const reader = new FileReader()
     reader.onload = () => {
       const raw = String(reader.result || '')
-      let mergedFiles: UploadedBenchFile[] = []
-      setUploadedFiles(prev => {
-        mergedFiles = [...prev.filter(f => f.name !== fileObj.name), { name: fileObj.name, text: raw }]
-        return mergedFiles
-      })
+      setRawUploadedText(raw)
+      setUploadedFileName(fileObj.name)
       setBenchDatasetScope('OVERALL')
-      const parsed = buildIndependentBenchmarkCorpus(runs, mergedFiles.length ? mergedFiles : [{ name: fileObj.name, text: raw }])
+      const parsed = buildIndependentBenchmarkCorpus(runs, raw, fileObj.name)
       const newExternal = parsed.scanners.find(s => s !== 'Vigilant' && parsed.rows.some(r => r.scanners[s]))
       if (newExternal) setSelectedScanner(newExternal)
       onStatus(parsed.summaryNote)
@@ -1112,6 +1047,7 @@ export function BenchmarkAnalyticsSuite({
   //Scanner dropdown options + evaluated dataset dropdown options
   const scannerDropdownOptions = useMemo(
     () => [
+      { value: 'ALL', label: 'All Scanners (Overview & Matrix)', badge: `${scannerNames.length} engines` },
       ...allSummaries.map(s => ({
         value: s.name,
         label: s.name,
@@ -1142,11 +1078,10 @@ export function BenchmarkAnalyticsSuite({
     <input
       ref={fileInputRef}
       hidden
-      multiple
       type="file"
       accept=".jsonl,.json,.csv,.tsv,.txt,.log"
       onChange={e => {
-        Array.from(e.target.files || []).forEach(f => onFilePicked(f))
+        onFilePicked(e.target.files?.[0] || null)
         e.target.value = ''
       }}
     />
@@ -1312,10 +1247,10 @@ export function BenchmarkAnalyticsSuite({
             />
 
             <BenchDropdown
-              labelPrefix="Benchmark Run"
-              value={activeBenchRun}
-              options={BENCH_RUN_OPTIONS}
-              onChange={val => { setActiveBenchRun(val); setBenchDatasetScope('OVERALL') }}
+              labelPrefix="Evaluated Dataset"
+              value={benchDatasetScope}
+              options={datasetDropdownOptions}
+              onChange={val => setBenchDatasetScope(val)}
               minWidth="245px"
             />
           </div>
@@ -1345,7 +1280,7 @@ export function BenchmarkAnalyticsSuite({
               flex: 1
             }}
           >
-            {scannerNames.map(sName => {
+            {['ALL', ...scannerNames].map(sName => {
               const isSel = selectedScanner === sName
               const st = allSummaries.find(x => x.name === sName)
               return (

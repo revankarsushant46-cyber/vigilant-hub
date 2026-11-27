@@ -397,54 +397,7 @@ export default async (req: Request) => {
   const urlPath = new URL(req.url).pathname
   try {
     if (urlPath === '/api/v1/runs' && req.method === 'GET') {
-      const runs = loadRuns()
-      let verifiedEntries: Record<string, any> = {}
-      try {
-        if (fs.existsSync(VERIFIED_GROUND_TRUTH)) {
-          const parsed = JSON.parse(fs.readFileSync(VERIFIED_GROUND_TRUTH, 'utf-8'))
-          verifiedEntries = parsed?.entries || {}
-        }
-      } catch {}
-
-      const syncRecordsAndMetrics = (recs: any[]) => {
-        const m = { TP: 0, TN: 0, FP: 0, FN: 0, REVIEW: 0, ERR: 0, TIMEOUT: 0, UNKNOWN: 0 }
-        const updated = (recs || []).map((rec: any) => {
-          const hash = String(rec?.sample_id || '').trim().toLowerCase()
-          const vLabel = /^[a-f0-9]{64}$/.test(hash) ? verifiedEntries[hash]?.verified_ground_truth : null
-          const exp = (vLabel === 'BENIGN' || vLabel === 'MALICIOUS')
-            ? vLabel
-            : (rec?.expected === 'BENIGN' || rec?.expected === 'MALICIOUS' ? rec.expected : 'UNLABELED')
-          const verdict = String(rec?.verdict || '').trim().toUpperCase()
-          if (rec?.error || verdict === 'ERROR' || verdict === 'ERR') m.ERR++
-          else if (verdict === 'TIMEOUT') m.TIMEOUT++
-          else if (verdict === 'REVIEW' || verdict === 'NEEDS_REVIEW' || verdict === 'NEEDS REVIEW') m.REVIEW++
-          else if (exp === 'MALICIOUS' && verdict === 'MALICIOUS') m.TP++
-          else if (exp === 'BENIGN' && verdict === 'BENIGN') m.TN++
-          else if (exp === 'BENIGN' && verdict === 'MALICIOUS') m.FP++
-          else if (exp === 'MALICIOUS' && verdict === 'BENIGN') m.FN++
-          else m.UNKNOWN++
-          return { ...rec, expected: exp, pre_labeled: exp !== 'UNLABELED' }
-        })
-        return { updated, metrics: m }
-      }
-
-      const syncedRuns = (Array.isArray(runs) ? runs : []).map((run: any) => {
-        const next = { ...run }
-        if (Array.isArray(run?.records)) {
-          const { updated, metrics } = syncRecordsAndMetrics(run.records)
-          next.records = updated
-          if (run.metrics) next.metrics = metrics
-        }
-        if (Array.isArray(run?.phases)) {
-          next.phases = run.phases.map((ph: any) => {
-            if (!Array.isArray(ph?.records)) return ph
-            const { updated, metrics } = syncRecordsAndMetrics(ph.records)
-            return { ...ph, records: updated, metrics }
-          })
-        }
-        return next
-      })
-      return Response.json(syncedRuns)
+      return Response.json(loadRuns())
     }
 
     if (urlPath === '/api/v1/global-corpus' && req.method === 'GET') {
