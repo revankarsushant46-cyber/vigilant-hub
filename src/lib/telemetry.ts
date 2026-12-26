@@ -185,7 +185,7 @@ export function parseTelemetry(raw: string, sourceRunName = 'Batch Upload'): Tel
         verdict: ((v => v === 'CLEAN' ? 'BENIGN' : (v === 'REVIEW' || v.includes('SUSP')) ? 'SUSPICIOUS' : ['MALICIOUS', 'BENIGN', 'SUSPICIOUS', 'ERROR', 'TIMEOUT', 'UNKNOWN'].includes(v) ? v : 'UNKNOWN')(String(r.verdict || '').toUpperCase().trim())) as Verdict,
         confidence: String(r.confidence || (expected === 'UNLABELED' ? 'MEDIUM' : 'HIGH')),
         summary: String(r.summary || r.reason || ''),
-        latency_s: Number(latS || 0.012),
+        latency_s: Number.isFinite(latS) && latS >= 0 ? latS : 0.012,
         error: r.error || null,
         source_run: String(r.source_run || sourceRunName),
         uploaded_by: String(r.uploaded_by || inferredUploader),

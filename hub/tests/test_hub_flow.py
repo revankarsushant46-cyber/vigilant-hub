@@ -5,7 +5,7 @@ from pathlib import Path
 from hub.analyzer import classify, compute_confusion_matrix, cluster_failure_signatures
 from batch_triage_runner import sha256_file, profile_pickle
 
-FIXTURE = Path(__file__).parents[1] / 'fixtures' / 'sample_telemetry.jsonl'
+FIXTURE = Path(__file__).parent / 'fixtures' / 'six_outcomes.jsonl'
 
 def test_all_six_outcomes():
     records = [json.loads(line) for line in FIXTURE.read_text().splitlines()]

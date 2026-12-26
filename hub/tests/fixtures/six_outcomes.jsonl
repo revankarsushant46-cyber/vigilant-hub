@@ -1,0 +1,6 @@
+{"sample_id": "synthetic-0", "model_name": "fixture-0", "expected": "BENIGN", "verdict": "BENIGN", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": []}}
+{"sample_id": "synthetic-1", "model_name": "fixture-1", "expected": "MALICIOUS", "verdict": "MALICIOUS", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": []}}
+{"sample_id": "synthetic-2", "model_name": "fixture-2", "expected": "BENIGN", "verdict": "MALICIOUS", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": ["builtins.set"]}}
+{"sample_id": "synthetic-3", "model_name": "fixture-3", "expected": "MALICIOUS", "verdict": "BENIGN", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": ["builtins.getattr"]}}
+{"sample_id": "synthetic-4", "model_name": "fixture-4", "expected": "BENIGN", "verdict": "ERROR", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": []}}
+{"sample_id": "synthetic-5", "model_name": "fixture-5", "expected": "MALICIOUS", "verdict": "TIMEOUT", "confidence": "HIGH", "summary": "Synthetic fixture only", "latency_s": 0, "features": {"globals": []}}
