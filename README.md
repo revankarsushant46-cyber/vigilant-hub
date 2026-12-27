@@ -1,6 +1,43 @@
-# Vigilant Telemetry & Evaluation Hub
+<div align="center">
 
-A shared engineering workspace for distributed model security evaluations. Teammate hardware handles model artifacts; the hub accepts JSONL metadata, stores evaluation runs, computes outcome metrics, and clusters failure signatures.
+# Vigilant · Telemetry & Evaluation Hub
+
+**Bring model-security evaluation evidence into one engineering workspace.**
+
+Distributed runner · JSONL contract · Outcome analysis · Regression verification
+
+`Python` · `React 19` · `TanStack Start` · `PostgreSQL` · `TypeScript`
+
+[Runner](#distributed-runner) · [Run locally](#run-locally) · [API](#api) · [Verification](#verification)
+
+</div>
+
+---
+
+Teammate hardware handles the model artifacts; Vigilant accepts JSONL metadata, stores evaluation runs, computes outcome metrics and clusters failure signatures. The hub does not execute model artifacts.
+
+## Architecture
+
+```text
+Trusted local dispatcher + bounded static profiling
+                    │
+              JSONL metadata
+                    │
+     Upload validation → transactional persistence
+                    │
+          PostgreSQL runs + evaluation records
+                    │
+      Outcome metrics → Failure clusters → Console
+```
+
+| Layer | Implementation |
+| --- | --- |
+| Runner | `batch_triage_runner.py` hashes inputs, extracts bounded static features and hands execution to an independently supplied dispatcher. |
+| Data model | `db/schema.ts` stores runs and evaluation records in Postgres via Drizzle ORM. |
+| Evaluation | `src/lib/telemetry.ts` separates TP, TN, FP, FN, REVIEW, ERR, TIMEOUT and UNKNOWN; cluster signatures group investigations, not proven root causes. |
+| Interfaces | Browser console; optional FastAPI/Streamlit companion; metadata-only upload, failure and run endpoints. |
+
+> **Security boundary:** no scanner or sandbox is distributed with this hub. It has no authentication or role model yet. Run local experiments only with authorized sample artifacts and an independently trusted, isolated dispatcher; do not ingest private operational data into an unprotected deployment.
 
 The hosted application uses React 19, TanStack Start, TypeScript, Netlify Functions, and Netlify Database (Postgres) through Drizzle ORM. The responsive console includes latency and outcome charts, run selection, searchable failure tables, sample inspection, root-cause clusters, telemetry export, and a regression controller. Initial examples are explicitly labeled and are replaced by uploaded runs.
 
@@ -10,7 +47,7 @@ Use Node 22.13+ and pnpm:
 
 ```bash
 pnpm install
-netlify dev --port 8889
+pnpm exec netlify dev --port 8888
 ```
 
 The platform provisions the database and applies generated migrations during deployment. Schema definitions live in `db/schema.ts`; migration files live in `netlify/database/migrations`. Do not manually apply migrations.
@@ -53,6 +90,14 @@ The local FastAPI regression endpoint executes only the fixed `~/run_eval_94.py`
 
 ## Verification
 
-Metadata tests in `hub/tests/test_hub_flow.py` cover all six outcomes, unknown labels, signature deduplication, streaming SHA-256 integrity, and non-executing static opcode extraction. Run with `python3 -m pytest hub/tests` in a configured development environment. Tests, builds, and local servers were not executed during project generation; the deployment pipeline performs build validation.
+Metadata tests in `hub/tests/test_hub_flow.py` cover all six outcomes, unknown labels, signature deduplication, streaming SHA-256 integrity, and non-executing static opcode extraction. Run with `python3 -m pytest hub/tests` in a configured development environment. The [offline CI workflow](.github/workflows/ci.yml) runs Python metadata fixtures and the TypeScript telemetry checks on pushes and pull requests. For a local verification run:
+
+```sh
+python3 -m pip install -r hub/requirements.txt
+python3 -m pytest hub/tests
+node --test tests/telemetry.test.mjs
+```
+
+These fixtures do not invoke a real dispatcher, validate the hosted database or establish a scanner's real-world detection rate. The application build and authorized end-to-end deployment tests remain separate release checks.
 
 Telemetry text is rendered using React or Streamlit text/JSON components, without raw HTML. The application accepts metadata only and does not deserialize models on the hub. This initial shared workspace has no user authentication or role model; deployment access controls should match the intended audience before ingesting private operational telemetry.
